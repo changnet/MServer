@@ -298,7 +298,22 @@ int32_t Mongo::insert_many(lua_State *L)
     lua_pushnil(L);
     while (lua_next(L, 3))
     {
-        bson_t *b = lbson::encode(L, top + 2, &error_, array_opt_);
+        // 同时支持 lua table 与 json 字符串：table 仍走 encode，json 字符串由
+        // bson_new_from_json 解析成带嵌套 data 文档的 bson。这里不直接调用
+        // tobson，是因为它出错时 luaL_error 长跳转会跳过下面的 bson 清理
+        bson_t *b = nullptr;
+        int32_t vtype = lua_type(L, top + 2);
+        if (LUA_TTABLE == vtype)
+        {
+            b = lbson::encode(L, top + 2, &error_, array_opt_);
+        }
+        else if (LUA_TSTRING == vtype)
+        {
+            size_t len = 0;
+            const char *str = lua_tolstring(L, top + 2, &len);
+            b = bson_new_from_json(
+                reinterpret_cast<const uint8_t *>(str), len, &error_);
+        }
         if (!b)
         {
             ok = false;
@@ -331,7 +346,8 @@ RETURN:
     }
     if (docs != documents) delete[] docs;
 
-    lua_pushinteger(L, ok ? 0 : error_.code);
+    // encode / bson_new_from_json 失败时错误码可能为 0，不能返回 0 让上层误判成功
+    lua_pushinteger(L, ok ? 0 : (error_.code ? error_.code : -1));
     return 1;
 }
 

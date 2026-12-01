@@ -226,7 +226,8 @@ void LuaCodec::check_encode_buff(size_t size)
         throw std::overflow_error("lua codec encode buffer overflow");
     }
 
-    // 指数增长，正常来讲，rpc调用的参数都是比较小的，不会触发内存分配才对。
+    // 指数增长，正常来讲，rpc调用的参数都是比较小的，不会触发内存分配才对
+    // 但在进程数据同步、数据存储等接口，一次调用可能会有上百M的数据量
     do
     {
         encode_buff_len_ = encode_buff_len_ * 2;

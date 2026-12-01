@@ -25,6 +25,12 @@ local json = cjson.encode({
 
 local cjson = require "cjson"
 
+-- 数字 key 稀疏的 table 默认会抛 "excessively sparse array"。
+-- 要求任意业务 table 都能 json 序列化，改成编码为 object，
+-- 加载时由 sys.restore_table 统一把数字字符串 key 还原为数字 key。
+-- 密集数组仍然编码为 array，行为不受影响
+cjson.encode_sparse_array(true)
+
 -- 文件默认都存runtime目录下
 local BASE_DIR = "runtime" .. sys.separator
 
@@ -68,7 +74,7 @@ end
 function Json.save(name, data)
     local path = BASE_DIR .. name
 
-    local f = io.open(path, "rb")
+    local f = io.open(path, "wb")
     if not f then
         return nil, "unable to open file"
     end

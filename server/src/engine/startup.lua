@@ -284,8 +284,18 @@ function Startup.process_init(loader)
     end, __G_DUMP_STACK)
 end
 
+-- 获取当前代码版本号，每次重启、热更都会变动
+function Startup.code_version()
+    return _G.__code_version
+end
+
 -- 加载入口文件，将会引入所有模块
 function Startup.load(reload)
+    -- 重启后版本号用时间生成，保证和旧的不一样
+    -- 部分功能依赖这个版本号判断是否更新过而刷新数据，比如重新刷新任务进度
+    local version = _G.__code_version or (os.time() - 1735660800)
+    _G.__code_version = 1 + version
+
     if "string" == type(__loader) then
         -- print("use loader: "..__loader)
         require(__loader)

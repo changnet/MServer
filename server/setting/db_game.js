@@ -26,10 +26,11 @@ function init(dbName) {
     // https://www.mongodb.com/zh-cn/docs/manual/reference/method/db.collection.createIndex/#mongodb-method-db.collection.createIndex
 
     // mongodb的索引是最左前缀原则，下面的索引单独查询sid有索引，查询name就没有
-    // {sid: 1, key: 1, name: 1}
+    // {sid: 1, key: 1, name: 1, index: 1}
+    // index 是分片号，同一个 save_key 的每个分片各占一行
 
     const indexDefs = [
-        {coll: 'global_data', keys: {sid: 1, key: 1, name: 1}, opts: {unique: true}},
+        {coll: 'global_data', keys: {sid: 1, key: 1, name: 1, index: 1}, opts: {unique: true}},
         {coll: 'player_data', keys: {pid: 1, name: 1}, opts: {unique: true}},
         {coll: 'player_item', keys: {pid: 1, bid: 1}, opts: {unique: true}},
     ];

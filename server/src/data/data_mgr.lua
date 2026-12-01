@@ -159,3 +159,103 @@ end
 function DataMgr.save(tbl_name, keys, data)
     return mongodb_save(tbl_name, keys, data)
 end
+
+-- 批量保存：一次调用提交同一主键前缀下的全部分片
+-- @param tbl_name string 表名，例如 "global_data"
+-- @param keys table 公共主键前缀（不含 index），delsert 按它删除该 key 的所有分片
+-- @param datas table[] 分片数组，长度即片数；每项 {index, key_depth, data}
+-- @param opt table {json = bool, delsert = bool, transaction = bool}
+-- @return errno 0 成功，非 0 失败（调用方负责日志与备份）
+function DataMgr.save_bulk(tbl_name, keys, datas, opt)
+    if opt and "table" ~= type(opt) then
+        eprint("save_bulk invalid opt", tostring(tbl_name), type(opt))
+        return 1
+    end
+    opt = opt or {}
+
+    -- 入口校验：参数非法直接返回错误码并打日志，不写库
+    if "string" ~= type(tbl_name) or "" == tbl_name
+        or "table" ~= type(keys) or 0 == #keys or 0 ~= #keys % 2
+        or "table" ~= type(datas) or 0 == #datas
+    then
+        eprint("save_bulk invalid argument", tostring(tbl_name),
+            type(keys), type(datas))
+        return 1
+    end
+
+    -- 引擎目前没有 session / transaction 绑定，不能假装提供原子保证
+    if opt.transaction then
+        eprint("save_bulk transaction not supported", tbl_name)
+        return 1
+    end
+
+    local n = #datas
+    local depth = type(datas[1]) == "table" and datas[1].key_depth
+    if "number" ~= type(depth) or depth < 1 or depth % 1 ~= 0 then
+        eprint("save_bulk invalid key_depth", tbl_name, tostring(depth))
+        return 1
+    end
+    for i = 1, n do
+        local shard = datas[i]
+        if "table" ~= type(shard) or shard.index ~= i
+            or shard.key_depth ~= depth or nil == shard.data
+            or (opt.json and "string" ~= type(shard.data))
+        then
+            eprint("save_bulk invalid shard", tbl_name, i)
+            return 1
+        end
+    end
+
+    local addr = Router.find_worker_addr(W.MONGODB, keys[1], keys[2] or 0)
+    if not addr then
+        eprint("mongodb save_bulk no addr found", tbl_name,
+            table.concat(keys, "_"))
+        return 1
+    end
+
+    local query = keys_to_query(keys)
+    if opt.delsert then
+        -- keys 不含 index，删除该 key 下的全部旧分片（含缩容后的高 index 行）
+        local e, msg = Call[addr].MongoDB.remove(tbl_name,
+            MongoDB.REMOVE_NONE, query)
+        if 0 ~= e then
+            eprint("mongodb save_bulk remove error", e, msg, tbl_name)
+            return e
+        end
+    end
+
+    local docs = {}
+    if opt.json then
+        -- 整行拼成 json，data 直接复用预估时编码的那份字符串，C++ 侧转 bson
+        local fields = {}
+        for i = 1, #keys, 2 do
+            fields[#fields + 1] = Json.encode(keys[i]) .. ":" ..
+                Json.encode(keys[i + 1])
+        end
+        local prefix = table.concat(fields, ",")
+        for i = 1, n do
+            local shard = datas[i]
+            docs[i] = string.format(
+                '{%s,"index":%d,"key_depth":%d,"data":%s}',
+                prefix, shard.index, shard.key_depth, shard.data)
+        end
+    else
+        for i = 1, n do
+            local shard = datas[i]
+            local row = {}
+            for j = 1, #keys, 2 do row[keys[j]] = keys[j + 1] end
+            row.index = shard.index
+            row.key_depth = shard.key_depth
+            row.data = shard.data
+            docs[i] = row
+        end
+    end
+
+    local e, msg = Call[addr].MongoDB.insert_many(tbl_name, docs)
+    if 0 ~= e then
+        eprint("mongodb save_bulk insert error", e, msg, tbl_name)
+        return e
+    end
+
+    return 0
+end

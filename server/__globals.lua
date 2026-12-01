@@ -1,4 +1,4 @@
--- auto export by lua-tags 205 symbols
+-- auto export by lua-tags 206 symbols
 
 return {
 "ABT", -- src/modules/attribute/attribute_header.lua
@@ -170,6 +170,7 @@ return {
 "g_lcodec", -- src/rpc/rpc.lua
 "g_mongodb", -- src/data/w_mongodb.lua
 "g_mysql", -- src/data/w_mysql.lua
+"g_postgresql", -- src/data/w_postgresql.lua
 "g_ready", -- src/engine/startup.lua
 "g_setting", -- src/engine/startup.lua
 "g_shuttingdown", -- src/engine/shutdown.lua

@@ -3,9 +3,15 @@
 __global_memory  = __global_memory or {}
 __global_storage  = __global_storage or {}
 
+local DataShard = require "data.data_shard"
+
 local sid
 local query_keys
 local is_storage = WORKER[LOCAL_TYPE].storage
+
+local GLOBAL_KEY = "global"
+local VERSION = Startup.code_version()
+local DB_OPTS = {json = true, delsert = true, transaction = false}
 
 -- 创建一块存储空间，不存库
 -- @param key 存储空间key
@@ -26,51 +32,100 @@ function memory(key, initializer)
 end
 
 -- 创建一块存储空间，定时自动存库，按worker区分
--- @param key 存储空间key
--- @param initializer 存储空间初始化时默认值或者函数
--- @param save_key 一般为nil,如果需要单独存一条记录，可以指定save_key
-function storage(key, initializer, save_key)
+-- @param key string 存储空间 key
+-- @param initializer 初始值或初始化函数
+-- @param opts table|nil {save_key = string, key_depth = number}
+--   save_key 省略或为 "global" 时按 storage key 打包存一条记录；
+--   数据量大的要独立一个 save_key，此时 data 就是业务 table 本身
+-- @return table|nil 业务直接使用的 object
+function storage(key, initializer, opts)
     -- 很多线程没有全局数据，但会统一加载这个文件
     if not is_storage then return end
 
-    if not save_key then save_key = "global" end
-    local save_storage = __global_storage[save_key]
-    if not save_storage then
-        save_storage = {}
-        __global_storage[save_key] = save_storage
-    end
+    local save_key = opts and opts.save_key or GLOBAL_KEY
 
-    local object = save_storage[key]
-    if not object then
+    local rec = __global_storage[save_key]
+    if not rec then
+        -- 通用组的 object 按 storage key 索引，独占组的 object 就是业务 table
+        local object
         if type(initializer) == "function" then
             object = initializer()
-            assert(object)
         else
             object = initializer or {}
         end
 
-        save_storage[key] = object
+        rec = {
+            version = VERSION,
+            object = object,
+            manifest = {
+                shards = 1,                -- 分片数量
+                key_depth = opts and opts.key_depth or 1,     -- 分片key深度
+            },
+        }
+        __global_storage[save_key] = rec
+    else
+        -- 多个地方声明了同一个storage
+        assert(VERSION ~= rec.version)
+        -- 一些参数可能会热更
+        if opts then
+            -- 分片策略变更，分片数量要重新推导
+            local key_depth = opts.key_depth or 1
+            if rec.manifest.key_depth ~= key_depth then
+                rec.manifest.shards = 1
+                rec.manifest.key_depth = 1
+            end
+        end
     end
 
-    return object
+    return rec.object
 end
 
-local function load_one(key)
-    print("loading data:", key, "...")
+local function load_one(save_key)
+    print("loading data:", save_key, "...")
 
-    query_keys[6] = key
-    local e, rows = Call[DATA_ADDR].DataMgr.load(
-        "global_data", query_keys, nil, {ikey = {"data"}})
+    local rec = __global_storage[save_key]
+    query_keys[6] = save_key
+    -- 不传 ikey：禁止逐行还原数字 key，合并成完整表后统一还原一次
+    local e, rows = Call[DATA_ADDR].DataMgr.load("global_data", query_keys)
     if e ~= 0 then
-        eprint("load global_data error", e, key)
+        eprint("load global_data error", e, save_key)
         return
     end
 
-    if 0 == #rows then return true end -- 新服
+    if 0 == #rows then return true end -- 新服没有数据
 
-    local s = __global_storage[key]
-    for k, v in pairs(rows[1].data) do
-        s[k] = v
+    -- key_depth 从行字段恢复，并校验各行一致
+    local depth = rows[1].key_depth
+    for i = 2, #rows do
+        if rows[i].key_depth ~= depth then
+            eprint("global_data key_depth mismatch",
+                save_key, depth, rows[i].key_depth)
+            error("key_depth mismatch")
+        end
+    end
+
+    -- 逐片解码，按 index 升序合并（MongoDB.find 不保证返回顺序）
+    local shards = {}
+    for i = 1, #rows do
+        local row = rows[i]
+        local index = row.index
+
+        local data = row.data
+        shards[#shards + 1] = {index = index, data = data}
+    end
+
+    -- 原地清空 object，保住 storage() 已返回给业务的引用
+    local object = rec.object
+    table.clear(object)
+    for _, shard in ipairs(shards) do
+        DataShard.merge_shard(object, shard.data, depth, save_key)
+    end
+    -- 合并成完整表后，只对整表还原一次数字 key
+    sys.restore_table(object)
+
+    -- 如果分片策略没变，则记住分片数量。变了就要重新推导
+    if rec.manifest.key_depth == depth then
+        rec.manifest.shards = #shards
     end
 
     return true
@@ -99,27 +154,35 @@ local function load_storage(retry)
     return true
 end
 
-local function save_one(key)
-    print("saving data:", key, "...")
+local function save_one(save_key)
+    print("saving data:", save_key, "...")
 
-    query_keys[6] = key
-    local data = __global_storage[key]
-    local e = Call[DATA_ADDR].DataMgr.save("global_data", query_keys, {
-        sid = sid,
-        name = LOCAL_NAME,
-        data = data,
-    })
+    local rec = __global_storage[save_key]
+    local object = rec.object
+    local manifest = rec.manifest
+    local depth = manifest.key_depth
+    query_keys[6] = save_key
+
+    -- 从上一次的片数起步，按本次数据体积决定扩缩容
+    local n, datas = DataShard.resolve(object, depth, manifest.shards,
+        save_key)
+
+    local shards = {}
+    for i = 1, n do
+        shards[i] = {index = i, key_depth = depth, data = datas[i]}
+    end
+
+    -- 一次 RPC 提交全部 N 片：按不含 index 的前缀删全部旧片，再插入新片
+    local e = Call[DATA_ADDR].DataMgr.save_bulk("global_data", query_keys,
+        shards, DB_OPTS)
     if 0 ~= e then
-        eprint("save global data error", key)
-        Json.save(string.format("%s_%s", LOCAL_NAME, key), data)
+        eprint("save global data error", save_key, e)
+        -- 已有兜底：一个 key 一个完整表文件，写完整 object、不分片
+        Json.save(string.format("%s_%s", LOCAL_NAME, save_key), object)
+        return -- 失败时不更新 manifest.shards
     end
 
-    -- Call调用里嵌套了协程，可能会不准，但仍能大概反馈到问题
-    -- 或者直接用Send就准了
-    local size = Rpc.last_codec_size()
-    if size > DB_WARN_SIZE then
-        eprint("global data too large", key, size)
-    end
+    manifest.shards = n
 end
 
 local function save_storage()
