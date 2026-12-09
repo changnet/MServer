@@ -13,6 +13,9 @@ local GLOBAL_KEY = "global"
 local VERSION = Startup.code_version()
 local DB_OPTS = {json = true, delsert = true, transaction = false}
 
+-- 缩容闸门：16 小时内只尝试一次，避免临界值反复试算又失败
+local SHRINK_INTERVAL = 16 * 3600
+
 -- 创建一块存储空间，不存库
 -- @param key 存储空间key
 -- @param initializer 存储空间初始化时默认值或者函数
@@ -34,15 +37,33 @@ end
 -- 创建一块存储空间，定时自动存库，按worker区分
 -- @param key string 存储空间 key
 -- @param initializer 初始值或初始化函数
--- @param opts table|nil {save_key = string, key_depth = number}
+-- @param opts table|nil {save_key = string, key_depth = number, min_shards = number}
 --   save_key 省略或为 "global" 时按 storage key 打包存一条记录；
 --   数据量大的要独立一个 save_key，此时 data 就是业务 table 本身
+--   min_shards 为最小分片数量，默认 1，首次启动即按它分片
 -- @return table|nil 业务直接使用的 object
 function storage(key, initializer, opts)
     -- 很多线程没有全局数据，但会统一加载这个文件
     if not is_storage then return end
 
-    local save_key = opts and opts.save_key or GLOBAL_KEY
+    if opts ~= nil and "table" ~= type(opts) then
+        eprint("global_data invalid opts", tostring(key), type(opts))
+        error("invalid storage opts")
+    end
+    opts = opts or {}
+
+    local save_key = opts.save_key or GLOBAL_KEY
+    local key_depth = opts.key_depth or 1
+    local min_shards = opts.min_shards or 1
+    -- 入参校验：分片参数必须是正整数，不静默兜底
+    if "number" ~= type(key_depth) or key_depth < 1 or key_depth % 1 ~= 0
+        or "number" ~= type(min_shards) or min_shards < 1
+        or min_shards % 1 ~= 0
+    then
+        eprint("global_data invalid shard opts", tostring(key),
+            tostring(key_depth), tostring(min_shards))
+        error("invalid shard opts")
+    end
 
     local rec = __global_storage[save_key]
     if not rec then
@@ -58,22 +79,22 @@ function storage(key, initializer, opts)
             version = VERSION,
             object = object,
             manifest = {
-                shards = 1,                -- 分片数量
-                key_depth = opts and opts.key_depth or 1,     -- 分片key深度
+                shards = min_shards,          -- 分片数量
+                key_depth = key_depth,        -- 分片key深度
+                min_shards = min_shards,      -- 最小分片数量
             },
         }
         __global_storage[save_key] = rec
     else
         -- 多个地方声明了同一个storage
         assert(VERSION ~= rec.version)
-        -- 一些参数可能会热更
-        if opts then
-            -- 分片策略变更，分片数量要重新推导
-            local key_depth = opts.key_depth or 1
-            if rec.manifest.key_depth ~= key_depth then
-                rec.manifest.shards = 1
-                rec.manifest.key_depth = 1
-            end
+        -- 一些参数可能会热更：分片策略变更，分片数量要重新推导
+        if rec.manifest.key_depth ~= key_depth
+            or rec.manifest.min_shards ~= min_shards
+        then
+            rec.manifest.shards = min_shards
+            rec.manifest.key_depth = key_depth
+            rec.manifest.min_shards = min_shards
         end
     end
 
@@ -124,8 +145,9 @@ local function load_one(save_key)
     sys.restore_table(object)
 
     -- 如果分片策略没变，则记住分片数量。变了就要重新推导
+    -- 从库里恢复的上轮片数不能低于配置的最小分片
     if rec.manifest.key_depth == depth then
-        rec.manifest.shards = #shards
+        rec.manifest.shards = math.max(#shards, rec.manifest.min_shards)
     end
 
     return true
@@ -164,8 +186,13 @@ local function save_one(save_key)
     query_keys[6] = save_key
 
     -- 从上一次的片数起步，按本次数据体积决定扩缩容
-    local n, datas = DataShard.resolve(object, depth, manifest.shards,
-        save_key)
+    -- 缩容闸门只在内存：16 小时内（含试算失败）只尝试一次
+    local now = Engine.time()
+    local allow_shrink = not manifest.shrink_tm
+        or now >= manifest.shrink_tm
+    local n, datas, shrink_tried = DataShard.resolve(object, depth,
+        manifest.shards, save_key, nil,
+        {min_shards = manifest.min_shards, allow_shrink = allow_shrink})
 
     local shards = {}
     for i = 1, n do
@@ -183,6 +210,8 @@ local function save_one(save_key)
     end
 
     manifest.shards = n
+    -- 只有保存成功后才冷却：失败时下一轮保存仍可重试缩容
+    if shrink_tried then manifest.shrink_tm = now + SHRINK_INTERVAL end
 end
 
 local function save_storage()

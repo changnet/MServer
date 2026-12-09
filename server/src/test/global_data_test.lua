@@ -2,7 +2,7 @@
 -- 只测纯逻辑：路径 hash、稀疏子树拆分、深合并、数字 key 还原、扩缩容。
 -- 涉及数据库的用例（delsert 范围、存库失败兜底、重启恢复）需要在集成环境验证
 
-local Shard = require "data.global_data_shard"
+local Shard = require "data.data_shard"
 
 -- 深比较：拆分再合并后必须与原表完全一致
 local function deep_equal(a, b)
@@ -69,7 +69,10 @@ Test.describe("global_data shard test", function()
         for _, str in ipairs(datas) do
             local piece = Json.decode(str)
             for _, sub in pairs(piece) do
-                Test.equal("table", type(sub))
+                -- 带空洞的数字 key table 会被编成 array 并补 null
+                if sub ~= Json.null then
+                    Test.equal("table", type(sub))
+                end
             end
             Shard.merge_shard(merged, piece, 2, "rank")
         end
@@ -133,6 +136,41 @@ Test.describe("global_data shard test", function()
         Test.equal(4, n)
         Test.equal(4, #datas)
         Test.assert(deep_equal(object, load_shards(datas, 1, "global")))
+    end)
+
+    Test.it("min_shards_floor", function()
+        local object = {}
+        for i = 1, 20 do object[i] = {v = i} end
+
+        -- 首次即按最小分片数量分，不再从 1 片起步
+        local n, datas = Shard.resolve(object, 1, 1, "rank", 100000,
+            {min_shards = 4})
+        Test.equal(4, n)
+        Test.equal(4, #datas)
+        Test.assert(deep_equal(object, load_shards(datas, 1, "rank")))
+
+        -- 缩容不能低于下限
+        local n2, datas2 = Shard.resolve(object, 1, 8, "rank", 100000,
+            {min_shards = 4})
+        Test.equal(4, n2)
+        Test.equal(4, #datas2)
+        Test.assert(deep_equal(object, load_shards(datas2, 1, "rank")))
+    end)
+
+    Test.it("shrink_gate", function()
+        local object = {A = {x = 1}, B = {x = 2}}
+
+        -- 闸门关闭时不缩容，也不算一次尝试
+        local n, _, tried = Shard.resolve(object, 1, 8, "global", 100000,
+            {allow_shrink = false})
+        Test.equal(8, n)
+        Test.equal(false, tried)
+
+        -- 闸门打开时试算成功，返回 tried = true
+        local n2, _, tried2 = Shard.resolve(object, 1, 8, "global", 100000,
+            {allow_shrink = true})
+        Test.equal(4, n2)
+        Test.equal(true, tried2)
     end)
 
     Test.it("hash_skew_stop_and_save", function()

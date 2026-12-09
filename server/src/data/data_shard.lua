@@ -34,6 +34,8 @@ PS：虽然也可以支持混合结构（不拆分就按key_depth=1拆分即可�
 ]]
 
 local type = type
+local pairs = pairs
+local tonumber = tonumber
 local util = require "engine.util"
 
 
@@ -73,16 +75,6 @@ DataShard.hash_key = hash_key
 DataShard.mix_hash = mix_hash
 DataShard.hash_path = hash_path
 
--- 分片里的 key 统一用字符串。
--- cjson 会把纯数字 key 的密集 table 编成 json 数组，而 bson 不接受顶层数组；
--- 转成字符串后一定编成 object，加载时由 sys.restore_table 统一还原
--- @param k string|number 业务 key
--- @return string
-local function shard_key(k)
-    if type(k) == "number" then return tostring(k) end
-    return k
-end
-
 -- 按 path 在分片里建稀疏子树，叶子整体赋值（不深拷贝）
 -- @param shard table 目标分片
 -- @param path table 路径数组，长度 depth
@@ -91,7 +83,7 @@ end
 local function set_path(shard, path, depth, value)
     local node = shard
     for i = 1, depth - 1 do
-        local k = shard_key(path[i])
+        local k = path[i]
         local sub = node[k]
         if not sub then
             sub = {}
@@ -99,7 +91,25 @@ local function set_path(shard, path, depth, value)
         end
         node = sub
     end
-    node[shard_key(path[depth])] = value
+    node[path[depth]] = value
+end
+
+-- 递归枚举条目，按累计 hash 把叶子投到对应分片
+-- @param ctx table {shards, path, depth, n}，一次 split 复用，避免逐条分配
+-- @param tbl table 当前层
+-- @param level number 当前路径层
+-- @param h integer 上层累计 hash
+local function walk(ctx, tbl, level, h)
+    for k, v in pairs(tbl) do
+        ctx.path[level] = k
+        local nh = mix_hash(h, k)
+        if level < ctx.depth then
+            walk(ctx, v, level + 1, nh)
+        else
+            local idx = (nh % ctx.n) + 1
+            set_path(ctx.shards[idx], ctx.path, ctx.depth, v)
+        end
+    end
 end
 
 -- 把 object 按当前片数切成 N 个稀疏子树并 json 编码。
@@ -114,21 +124,7 @@ function DataShard.split(object, depth, n)
     local shards = {}
     for i = 1, n do shards[i] = {} end
 
-    -- 路径数组全程复用，不为每个条目分配临时表
-    local path = {}
-    local function walk(tbl, level, h)
-        for k, v in pairs(tbl) do
-            path[level] = k
-            local nh = mix_hash(h, k)
-            if level < depth then
-                walk(v, level + 1, nh)
-            else
-                local idx = (nh % n) + 1
-                set_path(shards[idx], path, depth, v)
-            end
-        end
-    end
-    walk(object, 1, 0)
+    walk({shards = shards, path = {}, depth = depth, n = n}, object, 1, 0)
 
     local datas = {}
     local sizes = {}
@@ -144,31 +140,44 @@ function DataShard.split(object, depth, n)
 end
 
 -- 把一片稀疏子树合并进目标 table（原地修改）
--- @param dest table 目标
+-- @param table dest 目标
 -- @param src table 分片数据
 -- @param depth number 剩余路径层数
 -- @param save_key string 记录 key，仅用于日志
 function DataShard.merge_shard(dest, src, depth, save_key)
     for k, v in pairs(src) do
-        if depth > 1 then
-            if type(v) ~= "table" then
-                eprint("global_data shard path not table", save_key,
-                    tostring(k), depth)
-                error("invalid shard structure")
+        -- cjson 把带空洞的数字 key table 编成 array 并补 null；Json.decode 会
+        -- 得到 Json.null 幽灵条目（bson 解码丢弃 nil，不会有）。统一跳过
+        if v ~= Json.null then
+            -- for 控制变量在 lua 5.5 是只读的，用独立的 key 承接转换结果
+            local key = k
+            -- 数字 key 编码形态不固定：密集片编 array（读回数字 key）、
+            -- 稀疏片编 object（读回字符串 key）。合并前统一成数字，
+            -- 否则同层混用两种类型，sys.restore_table 按第一个 key 判断会漏转
+            if "string" == type(k) then
+                local nk = tonumber(k)
+                if nk then key = nk end
             end
-            local sub = dest[k]
-            if type(sub) ~= "table" then
-                sub = {}
-                dest[k] = sub
+            if depth > 1 then
+                if type(v) ~= "table" then
+                    eprint("global_data shard path not table", save_key,
+                        tostring(k), depth)
+                    error("invalid shard structure")
+                end
+                local sub = dest[key]
+                if type(sub) ~= "table" then
+                    sub = {}
+                    dest[key] = sub
+                end
+                DataShard.merge_shard(sub, v, depth - 1, save_key)
+            else
+                -- 同一路径出现在两片，说明分配不稳定，打日志但不静默覆盖
+                if dest[key] ~= nil then
+                    eprint("global_data shard duplicate path", save_key,
+                        tostring(k))
+                end
+                dest[key] = v
             end
-            DataShard.merge_shard(sub, v, depth - 1, save_key)
-        else
-            -- 同一路径出现在两片，说明分配不稳定，打日志但不静默覆盖
-            if dest[k] ~= nil then
-                eprint("global_data shard duplicate path", save_key,
-                    tostring(k))
-            end
-            dest[k] = v
         end
     end
 end
@@ -179,13 +188,19 @@ end
 -- @param n number 起始片数（manifest.shards）
 -- @param save_key string 记录 key，仅用于日志
 -- @param warn_size number|nil 单片阈值，默认 DB_WARN_SIZE（测试可传小值）
+-- @param opts table|nil {min_shards = number, allow_shrink = bool}
 -- @return number 片数
 -- @return table datas 每片 json 字符串
-function DataShard.resolve(object, depth, n, save_key, warn_size)
+-- @return bool shrink_tried 是否执行过缩容试算（含试算失败）
+function DataShard.resolve(object, depth, n, save_key, warn_size, opts)
     warn_size = warn_size or DB_WARN_SIZE
+    opts = opts or {}
+    local min_shards = opts.min_shards or 1
+    local allow_shrink = opts.allow_shrink ~= false
+    if n < min_shards then n = min_shards end
+
     local half_warn = warn_size / 2
-    local datas, sizes, max_size =
-        DataShard.split(object, depth, n, save_key)
+    local datas, sizes, max_size = DataShard.split(object, depth, n)
 
     -- 扩容：任一片超过阈值就翻倍，直到全部不超或判定 hash 偏斜
     while max_size > warn_size do
@@ -204,12 +219,13 @@ function DataShard.resolve(object, depth, n, save_key, warn_size)
         n = n * 2
         print("global_data reshard expand", save_key, old_n, n,
             "max_size", max_size, "warn", warn_size)
-        datas, sizes, max_size =
-            DataShard.split(object, depth, n, save_key)
+        datas, sizes, max_size = DataShard.split(object, depth, n)
     end
 
     -- 缩容：所有片都小于阈值一半时试算减半，试算后仍超限则放弃缩容
-    if n >= 2 and max_size <= warn_size then
+    -- allow_shrink 由调用层按时间闸门传入；闸门挡住时不算一次尝试
+    local shrink_tried = false
+    if allow_shrink and n > min_shards and max_size <= warn_size then
         local all_small = true
         for i = 1, n do
             if sizes[i] >= half_warn then
@@ -218,18 +234,21 @@ function DataShard.resolve(object, depth, n, save_key, warn_size)
             end
         end
         if all_small then
-            local half_n = n // 2
-            local t_datas, _, t_max =
-                DataShard.split(object, depth, half_n, save_key)
-            if t_max <= warn_size then
-                print("global_data reshard shrink", save_key, n, half_n,
-                    "max_size", t_max, "warn", warn_size)
-                n, datas = half_n, t_datas
+            local half_n = math.max(n // 2, min_shards)
+            if half_n < n then
+                shrink_tried = true
+                local t_datas, _, t_max =
+                    DataShard.split(object, depth, half_n)
+                if t_max <= warn_size then
+                    print("global_data reshard shrink", save_key, n, half_n,
+                        "max_size", t_max, "warn", warn_size)
+                    n, datas = half_n, t_datas
+                end
             end
         end
     end
 
-    return n, datas
+    return n, datas, shrink_tried
 end
 
 return DataShard
