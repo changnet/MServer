@@ -6,7 +6,7 @@ WorkerThread = {}
 ---@param path 入口文件lua脚本
 ---@param addr 当前worker的地址
 ---@param ... 其他参数
-function WorkerThread:start(path, addr)
+function WorkerThread:start(path, addr, ...)
 end
 
 ---@brief 停止线程
@@ -26,6 +26,10 @@ end
 
 ---@brief 构造一个message并push到线程消息队列，同时唤醒线程
 ---@param udata 自定义数据，长度为usize。为nullptr时，usize可以用作数据字段
+---@param src number
+---@param dst number
+---@param type any
+---@param usize number
 function WorkerThread:emplace_message(src, dst, type, udata, usize)
 end
 

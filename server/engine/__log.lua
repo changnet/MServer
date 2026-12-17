@@ -15,7 +15,7 @@ end
 ---@param name 设备名字，如stdout和error等
 ---@param mask 日志掩码，可指定颜色、来源等，参考async_log中的定义
 ---@param ... 需要打印的变量
-function Log:print(name, mask)
+function Log:print(name, mask, ...)
 end
 
 --- 写入日志到指定设备

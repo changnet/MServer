@@ -2,20 +2,24 @@
 
 -- 导出类: PbcCodec
 PbcCodec = {}
---- 重置全局pbc env
+--- 创建待加载的pbc env，此时不影响全局g_env_
 function PbcCodec:reset()
 end
 
---- 加载单个pb文件
+--- 加载单个pb文件到待加载的env
 function PbcCodec:load()
 end
 
---- 全部pb文件加载成功后，把待加载的env发布到全局
+--- 全部pb加载成功后，把待加载的env发布到全局（唯一写g_env_的地方）
 function PbcCodec:load_finish()
 end
 
 --- 更新全局pbc env到当前线程
 function PbcCodec:update()
+end
+
+--- Lua 入口：codec:is_map(schema, field) -> boolean
+function PbcCodec:is_map()
 end
 
 --- 编码数据包
@@ -42,5 +46,5 @@ end
 --- 编码数据包
 ---@param ... 待编码的参数
 ---@return buffer大小，buffer指针（该指针在下一次调用encode时有效）。出错时，buffer大小返回-1
-function PbcCodec:encode_to_buffer()
+function PbcCodec:encode_to_buffer(...)
 end

@@ -55,7 +55,7 @@ end
 
 ---@brief 追加字符串到sql语句
 ---@param ... 追加的多个字符串
-function MySql:stmt_str()
+function MySql:stmt_str(...)
 end
 
 ---@brief 执行构建好的sql

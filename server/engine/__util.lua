@@ -14,7 +14,7 @@ end
 ---@param upper 可选参数，返回值是否转换为大写
 ---@param ... 需要计算的字符串，可以值多个
 ---@return md5值
-function util.md5(upper)
+function util.md5(upper, ...)
 end
 
 --- 产生一个新的uuid(Universally Unique Identifier)
@@ -27,7 +27,7 @@ end
 ---@param upper 可选参数，结果是否转换为大写
 ---@param ... 需要计算的字符串，可以多个，sha1(true, str1, str2, ...)
 ---@return sha1字符串
-function util.sha1(upper)
+function util.sha1(upper, ...)
 end
 
 --- 计算base64编码
@@ -53,14 +53,14 @@ end
 ---@param upper 可选参数，结果是否转换为大写
 ---@param ... 需要计算的字符串，可以多个，sha256(true, str1, str2, ...)
 ---@return sha2字符串
-function util.sha256(upper)
+function util.sha256(upper, ...)
 end
 
 --- 计算字符串sha3-256
 ---@param upper 可选参数，结果是否转换为大写
 ---@param ... 需要计算的字符串，可以多个，sha3-256(true, str1, str2, ...)
 ---@return sha3字符串
-function util.sha3_256(upper)
+function util.sha3_256(upper, ...)
 end
 
 function util.getcwd()
@@ -86,7 +86,7 @@ end
 --- sha1编码，返回20byte的十六进制原始数据而不是字符串
 ---@param ... 需要计算的字符串，可以多个，sha1_raw(str1,str2,...)
 ---@return 20byte的十六进制原始sha1数据
-function util.sha1_raw()
+function util.sha1_raw(...)
 end
 
 --- 取linux下errno或者win下WSAGetLastError对应的错误描述字符串
@@ -100,10 +100,11 @@ end
 function util.uuid_short()
 end
 
----@param addrs any
----@param host string
----@param v4 boolean
-function util.get_addr_info(addrs, host, v4)
+--- 以阻塞方式获取域名对应的ip
+---@param name 域名，如：www.openssl.com
+---@param v4 只获取ipv4 ip
+---@return ip1 ip2 ...
+function util.get_addr_info(name, v4)
 end
 
 --- 解析一个由uuid_short产生的短uuid

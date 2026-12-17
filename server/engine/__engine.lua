@@ -14,18 +14,24 @@ end
 function Engine.signal_mask_once()
 end
 
----@param addr number
----@param ctx any
+--- 把线程添加到管理器，用于消息转发
+---@param addr 线程地址
+---@param ctx 线程指针
 function Engine.add_thread_ctx(addr, ctx)
 end
 
----@param addr number
+--- 把线程从管理器删除
+---@param addr 线程地址
 function Engine.del_thread_ctx(addr)
 end
 
-function Engine.get_thread_ctx()
+--- 获取一个线程指针
+---@param addr 线程地址
+function Engine.get_thread_ctx(addr)
 end
 
+--- 获取实时帧时间(进程启动到当前的时间(CLOCK_MONOTONIC))
+---@return 进程运行时间（毫秒）
 function Engine.steady_clock()
 end
 
@@ -46,7 +52,7 @@ end
 function Engine.time_ms()
 end
 
---- 更新全局pbc env到当前线程
+--- 更新线程帧时间
 function Engine.update()
 end
 
@@ -55,6 +61,7 @@ end
 function Engine.sleep(ms)
 end
 
----@param name string
+---@brief 设置当前线程的名字
+---@param name 线程名字，最大16字符（包括\0结尾）
 function Engine.set_thread_name(name)
 end

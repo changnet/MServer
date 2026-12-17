@@ -7,15 +7,24 @@ Socket.PT_STREAM = 2
 Socket.PT_WEBSOCKET = 3
 Socket.PT_UDPSTREAM = 4
 Socket.PT_KCPSTREAM = 5
+Socket.IOT_TCP = 1
+Socket.IOT_SSL = 2
+Socket.IOT_UDP = 3
+Socket.IOT_KCP = 4
+Socket.AF_INET = 0
+Socket.AF_INET6 = 0
+Socket.SOCK_STREAM = 0
+Socket.SOCK_DGRAM = 0
 
 function Socket:fd()
 end
 
 --- 启动socket事件监听
----@param fd 文件描述符，虚拟连接(kcp服务端对端)传-1
 ---@param addr 当前worker地址
----@param ev 需要监听的事件 EV_READ等
-function Socket:start(fd, addr, ev)
+---@param fd 文件描述符
+---@param ... 其他数据，比如需要监听的事件 EV_READ等
+---@return bool 是否成功
+function Socket:start(addr, fd, ...)
 end
 
 --- 停止socket事件监听(等待另一个线程处理完)并自动close
@@ -38,8 +47,8 @@ end
 function Socket:connect(host, port)
 end
 
---- 尝试接受一个fd（kcp返回的是vfd，用法和fd一致）
----@return 成功返回fd，失败返回-1
+--- 尝试接受一个fd
+---@return 成功返回fd，失败返回-1，后面带错误码
 function Socket:accept()
 end
 
@@ -52,10 +61,9 @@ end
 function Socket:set_event(ev)
 end
 
----@brief 设置io读写的参数
+---@brief 设置io读写的类型，并创建对应的读写对象
 ---@param io_type io读写方式，io或者ssl_io
----@param ls_ctx 如果为ssl_io，需要指定ssl指针
-function Socket:set_io(io_type, tls_ctx)
+function Socket:set_io(io_type)
 end
 
 function Socket:get_io()
@@ -91,20 +99,25 @@ function Socket:io_init_connect()
 end
 
 --- 打包并发送数据（经过当前socket的Packet）
---- 参数由各Packet自己读：stream/kcp为(data[,len],header[,hlen])，
---- websocket为(flag,data[,len],header[,hlen])，udp为(addr,data[,len],header[,hlen])
 function Socket:send_pkt()
 end
 
---- 裸发：原样写入发送缓冲区，不经过Packet（http响应、websocket握手）
----@param data string或者lightuserdata
----@param size data的长度，lightuserdata时必填
-function Socket:send(data, size)
+---@brief 裸发：原样写入发送缓冲区，不经过Packet
+--- 用于http响应、websocket握手这类已经自行组好完整报文的场景
+---@param arg1 数据，string或者lightuserdata
+---@param arg2 数据长度，lightuserdata时必填
+function Socket:send(arg1, arg2)
 end
 
----@brief 把unpack返回的24字节地址解析成ip和port（link-local的ip会带%scope后缀）
+---@brief 把unpack返回的24字节地址解析成ip和port（link-local的ip带%scope）
 ---@return ip地址, 端口
 function Socket:get_udp_addr()
+end
+
+---@brief 设置io的参数
+---@param key 参数key
+---@param val 参数val
+function Socket:set_io_option(key, val)
 end
 
 --- 发送控制帧（websocket专用）
@@ -133,8 +146,8 @@ end
 function Socket:unpack()
 end
 
---- 收到另一个线程关闭事件时，关闭socket
---- 不要在业务逻辑中调用此函数
+--- 收到另一个线程关闭事件时，关闭socket，
+--- 不要在业务逻辑中直接调用此函数，应该调用stop
 ---@return 错误码
 function Socket:close()
 end
@@ -162,6 +175,6 @@ function Socket:set_watcher_event(events)
 end
 
 ---@brief 设置当前socket的版本
----@param version 0=ipv4，1=ipv6，2=ipv6双栈
-function Socket:set_af_type(version)
+---@param af_type 高16位表示AF_INET/AF_INET6，8位表示TCP/UDP，8位表示其他参数：0x01=ipv6only
+function Socket:set_af_type(af_type)
 end

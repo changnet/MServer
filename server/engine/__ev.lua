@@ -19,6 +19,10 @@ end
 
 ---@brief 构造一个message并push到线程消息队列，同时唤醒线程
 ---@param udata 自定义数据，长度为usize。为nullptr时，usize可以用作数据字段
+---@param src number
+---@param dst number
+---@param type any
+---@param usize number
 function EV:emplace_message(src, dst, type, udata, usize)
 end
 
@@ -38,7 +42,7 @@ end
 
 ---@brief 启动定时器
 ---@param id 定时器唯一id
----@param after N毫秒秒后第一次执行
+---@param after N毫秒后第一次执行
 ---@param interval 重复执行间隔，毫秒数
 ---@param policy 定时器重新规则时的策略
 ---@return 成功返回>=1,失败返回值<0
@@ -53,7 +57,7 @@ end
 
 ---@brief 启动utc定时器
 ---@param id 定时器唯一id
----@param after N毫秒秒后第一次执行
+---@param after N毫秒后第一次执行
 ---@param interval 重复执行间隔，毫秒数
 ---@param policy 定时器重新规则时的策略
 ---@return 成功返回>=1,失败返回值<0

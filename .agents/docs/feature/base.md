@@ -5,6 +5,9 @@
 3. 资源：发放奖励、扣除消耗等资源（道具、货币）由server\src\modules\res\res.lua处理
 4. 事件：事件在server\src\modules\event\event_header.lua中定义
 
+# Lua工具
+可运行的Lua位于`server/bin/lua`或者`server/bin/lua.exe`，按需调用
+
 ## 日志文件规则
 
 文件名由 server\src\engine\startup.lua 的 `set_process_log` 决定，路径相对进程工作目录
